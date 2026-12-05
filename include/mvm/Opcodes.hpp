@@ -96,11 +96,17 @@ constexpr std::size_t operand_size(Operand k) {
     /* --- функции --- */                 \
     X(CALL,         0x50, Func)           \
     X(RET,          0x51, None)           \
+    /* --- массивы (куча) --- */          \
+    X(NEW_ARRAY,    0x68, None)           \
+    X(ARRAY_LOAD,   0x69, None)           \
+    X(ARRAY_STORE,  0x6A, None)           \
+    X(ARRAY_LEN,    0x6B, None)           \
     /* --- ввод-вывод --- */              \
     X(PRINT,        0x80, None)           \
     X(WRITE,        0x81, None)           \
     X(READ_INT,     0x82, None)           \
     /* --- служебные --- */               \
+    X(GC,           0x90, None)           \
     X(HALT,         0xFF, None)
 // clang-format on
 
