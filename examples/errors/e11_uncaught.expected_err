@@ -1,0 +1,5 @@
+необработанное исключение NotFound: ключ не найден
+#2 lookup  pc=0x0012  (
+e11_uncaught.asm:23)
+#1 find  pc=0x0000  (
+#0 main  pc=0x0006  (

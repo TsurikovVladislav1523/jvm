@@ -13,6 +13,7 @@
 #include <sstream>
 #include <unordered_map>
 
+#include "mvm/Builtins.hpp"
 #include "mvm/Bytes.hpp"
 #include "mvm/Errors.hpp"
 #include "mvm/Opcodes.hpp"
@@ -433,6 +434,7 @@ private:
      * родителя + собственные; совпадение имён полей в иерархии — ошибка.
      */
     void build_classes() {
+        builtin::add_builtin_classes(program_);
         for (std::size_t i = 0; i < program_.classes.size(); ++i)
             class_index_[program_.classes[i].name] = static_cast<uint32_t>(i);  // встроенные классы
 
@@ -632,11 +634,60 @@ private:
         finish_function(fd, f, labels);
     }
 
-    /// Директивы внутри тела функции (кроме .locals). Возвращает false, если директива неизвестна.
-    bool encode_directive(FuncDecl&, const Line&, const std::vector<Token>&) { return false; }
+    /// Директива .catch, ожидающая разрешения меток.
+    struct PendingCatch {
+        std::string start, end, handler;
+        uint32_t class_id;
+        std::size_t line;
+    };
+    std::vector<PendingCatch> catches_;
 
-    /// Завершение функции: разрешение ссылок на метки в директивах.
-    void finish_function(FuncDecl&, Function&, const std::unordered_map<std::string, uint32_t>&) {}
+    /**
+     * @brief Директивы внутри тела функции (кроме .locals).
+     *
+     * `.catch начало конец обработчик Класс|ANY` — исключения класса Класс
+     * (и его наследников), возникшие в инструкциях [начало, конец), передают
+     * управление на метку обработчик. Записи проверяются в порядке
+     * объявления, поэтому для вложенных блоков внутренний .catch пишется первым.
+     * @return false, если директива неизвестна.
+     */
+    bool encode_directive(FuncDecl&, const Line& line, const std::vector<Token>& toks) {
+        if (toks[0].text != ".catch") return false;
+        if (toks.size() != 5) {
+            error(line.number, ".catch: ожидается '.catch начало конец обработчик Класс|ANY'");
+            return true;
+        }
+        uint32_t cls = kNone;
+        if (toks[4].text != "ANY") {
+            auto it = class_index_.find(toks[4].text);
+            if (it == class_index_.end()) {
+                error(line.number, ".catch: неизвестный класс исключения '" + toks[4].text + "'");
+                return true;
+            }
+            cls = it->second;
+        }
+        catches_.push_back({toks[1].text, toks[2].text, toks[3].text, cls, line.number});
+        return true;
+    }
+
+    /// Завершение функции: разрешение меток в директивах .catch.
+    void finish_function(FuncDecl& fd, Function& f, const std::unordered_map<std::string, uint32_t>& labels) {
+        for (const PendingCatch& c : catches_) {
+            bool ok = true;
+            for (const std::string* l : {&c.start, &c.end, &c.handler}) {
+                if (!labels.count(*l)) {
+                    error(c.line, ".catch: неопределённая метка '" + *l + "' в функции '" + fd.name + "'");
+                    ok = false;
+                }
+            }
+            if (!ok) continue;
+            ExceptionEntry e{labels.at(c.start), labels.at(c.end), labels.at(c.handler), c.class_id};
+            if (e.start > e.end) error(c.line, ".catch: начало защищённого блока позже его конца");
+            if (e.handler >= f.code.size()) error(c.line, ".catch: обработчик должен указывать на инструкцию");
+            f.handlers.push_back(e);
+        }
+        catches_.clear();
+    }
 
     void encode_operand(FuncDecl& fd, Function& f, const Line& line, const OpInfo& info, const Token& t,
                         const std::unordered_map<std::string, uint16_t>& local_names,
