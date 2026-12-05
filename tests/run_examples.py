@@ -18,9 +18,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-# (имя режима, дополнительные ключи, запускать через бинарный .mvm)
+# (имя режима, дополнительные ключи, преобразование программы перед запуском):
+#   None       — запуск исходного .asm;
+#   "bytecode" — asm -> .mvm -> run (проверка бинарного формата и загрузчика);
+#   "disasm"   — disasm -> новый .asm -> run (проверка, что вывод дизассемблера
+#                является корректной эквивалентной программой).
 MODES = [
-    ("text", [], False),
+    ("text", [], None),
+    ("bytecode", [], "bytecode"),
+    ("disasm", [], "disasm"),
 ]
 
 
@@ -29,7 +35,7 @@ def read_opt(path: Path, default=None):
 
 
 def run_case(mvm: str, src: Path, mode, tmpdir: Path):
-    name, extra, via_bytecode = mode
+    name, extra, transform = mode
     stem = src.with_suffix("")
     stdin = read_opt(stem.with_suffix(".in"), "")
     expected = read_opt(stem.with_suffix(".expected"))
@@ -38,11 +44,20 @@ def run_case(mvm: str, src: Path, mode, tmpdir: Path):
     args = read_opt(stem.with_suffix(".args"), "").split()
 
     program = str(src)
-    if via_bytecode and exit_code != 2:
+    if transform and exit_code == 2:
+        return None  # ошибки ассемблирования проверяются только в текстовом режиме
+    if transform == "bytecode":
         program = str(tmpdir / (src.stem + ".mvm"))
         r = subprocess.run([mvm, "asm", str(src), "-o", program], capture_output=True, text=True)
         if r.returncode != 0:
             return f"не удалось собрать байткод: {r.stderr.strip()}"
+    elif transform == "disasm":
+        program = str(tmpdir / (src.stem + ".dis.asm"))
+        r = subprocess.run([mvm, "disasm", str(src)], capture_output=True, text=True)
+        if r.returncode != 0:
+            return f"не удалось дизассемблировать: {r.stderr.strip()}"
+        Path(program).write_text(r.stdout, encoding="utf-8")
+        expected_err = None  # номера строк в сообщениях будут другими
 
     cmd = [mvm, "run", program] + args + extra
     r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=60)
