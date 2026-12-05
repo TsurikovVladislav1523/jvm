@@ -38,6 +38,7 @@ struct VmOptions {
     bool trace = false;                      ///< Печатать каждую инструкцию (--trace).
     std::size_t max_stack = 1u << 20;        ///< Предельный размер стека операндов (значений).
     std::size_t max_call_depth = 10000;      ///< Предельная глубина стека вызовов (--max-depth).
+    uint64_t max_steps = 0;                  ///< Лимит выполненных инструкций, 0 — без лимита (--max-steps).
     std::size_t heap_size = 4u << 20;        ///< Размер кучи в байтах (--heap=SIZE).
     GcMode gc_mode = GcMode::MarkCompact;    ///< Алгоритм сборки мусора (--gc=...).
     bool gc_stress = false;                  ///< Сборка перед каждым выделением (--gc-stress).
@@ -130,6 +131,7 @@ private:
     std::unordered_map<std::string, uint32_t> runtime_string_index_;
     bool halted_ = false;
     bool uncaught_ = false;
+    uint64_t steps_ = 0;                  ///< Число выполненных инструкций.
 };
 
 }  // namespace mvm
