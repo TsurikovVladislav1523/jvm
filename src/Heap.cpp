@@ -28,6 +28,7 @@ std::string human(std::size_t bytes) {
 const char* gc_mode_name(GcMode mode) {
     switch (mode) {
         case GcMode::MarkSweep: return "mark-sweep";
+        case GcMode::MarkCompact: return "mark-compact";
     }
     return "?";
 }
@@ -215,28 +216,94 @@ void Heap::sweep(uint64_t& freed_objects, uint64_t& freed_bytes) {
     }
 }
 
+/**
+ * Уплотнение (алгоритм LISP2), выполняется после пометки:
+ *  1. вычисление новых адресов: идём по куче по возрастанию адресов,
+ *     каждому живому объекту назначаем адрес сразу за предыдущим живым
+ *     (ObjHeader::forward);
+ *  2. обновление ссылок: во всех корнях и во всех слотах живых объектов
+ *     ссылка заменяется на forward объекта, на который она указывает;
+ *  3. перемещение: объекты копируются (memmove) на новые адреса в порядке
+ *     возрастания — новый адрес никогда не больше старого, поэтому ещё не
+ *     перемещённые объекты не затираются.
+ * После этого вся память от top_ до конца кучи свободна.
+ */
+void Heap::compact(uint64_t& freed_objects, uint64_t& freed_bytes, uint64_t& moved_objects, uint64_t& moved_bytes) {
+    auto live = [](const ObjHeader& h) { return h.kind != static_cast<uint8_t>(ObjKind::Free) && h.marked; };
+
+    // 1) новые адреса
+    uint32_t dst = kBase;
+    for (uint32_t off = kBase; off < top_; off += header(off).size) {
+        ObjHeader& h = header(off);
+        if (live(h)) {
+            h.forward = dst;
+            dst += h.size;
+        } else if (h.kind != static_cast<uint8_t>(ObjKind::Free)) {
+            ++freed_objects;
+            freed_bytes += h.size;
+            used_ -= h.size;
+            --live_objects_;
+        }
+    }
+
+    // 2) обновление ссылок в корнях и в полях живых объектов
+    auto fix = [this](Value& v) {
+        if (v.is_ref() && is_object(v.as_ref()) && header(v.as_ref()).marked)
+            v = Value::ref(header(v.as_ref()).forward);
+    };
+    if (roots_) roots_(fix);
+    for (uint32_t off = kBase; off < top_; off += header(off).size) {
+        ObjHeader& h = header(off);
+        if (!live(h)) continue;
+        Value* s = slots(off);
+        for (uint32_t i = 0; i < h.nslots; ++i) fix(s[i]);
+    }
+
+    // 3) перемещение
+    for (uint32_t off = kBase; off < top_;) {
+        ObjHeader& h = header(off);
+        const uint32_t size = h.size;
+        if (live(h)) {
+            const uint32_t to = h.forward;
+            if (to != off) {
+                std::memmove(mem_ + to, mem_ + off, size);
+                ++moved_objects;
+                moved_bytes += size;
+            }
+            header(to).marked = 0;
+        }
+        off += size;
+    }
+    top_ = dst;
+    free_list_.clear();
+}
+
 void Heap::collect(const std::string& reason) {
     if (collecting_) return;
     collecting_ = true;
     const auto t0 = std::chrono::steady_clock::now();
     const std::size_t used_before = used_;
 
-    uint64_t freed_objects = 0, freed_bytes = 0;
+    uint64_t freed_objects = 0, freed_bytes = 0, moved_objects = 0, moved_bytes = 0;
     mark_from_roots();
-    sweep(freed_objects, freed_bytes);
+    if (mode_ == GcMode::MarkCompact) compact(freed_objects, freed_bytes, moved_objects, moved_bytes);
+    else sweep(freed_objects, freed_bytes);
 
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++stats_.collections;
     stats_.objects_freed += freed_objects;
     stats_.bytes_freed += freed_bytes;
+    stats_.objects_moved += moved_objects;
+    stats_.bytes_moved += moved_bytes;
     stats_.gc_time_ms += ms;
     collecting_ = false;
 
     if (log_) {
         *log_ << "[gc #" << stats_.collections << " " << gc_mode_name(mode_) << "] " << reason << ": живых "
               << live_objects_ << " (" << human(used_) << "), освобождено " << freed_objects << " ("
-              << human(freed_bytes) << ")"
-              << ", занято " << human(used_before) << " -> " << human(used_) << " из " << human(capacity_)
+              << human(freed_bytes) << ")";
+        if (mode_ == GcMode::MarkCompact) *log_ << ", перемещено " << moved_objects << " (" << human(moved_bytes) << ")";
+        *log_ << ", занято " << human(used_before) << " -> " << human(used_) << " из " << human(capacity_)
               << ", наибольший свободный блок " << human(largest_free_block()) << ", " << std::fixed
               << std::setprecision(3) << ms << " мс\n";
     }
@@ -248,6 +315,10 @@ void Heap::print_stats(std::ostream& os) const {
        << "  выделено объектов:      " << stats_.objects_allocated << " (" << human(stats_.bytes_allocated) << ")\n"
        << "  сборок мусора:          " << stats_.collections << "\n"
        << "  освобождено объектов:   " << stats_.objects_freed << " (" << human(stats_.bytes_freed) << ")\n"
+       << (mode_ == GcMode::MarkCompact
+               ? "  перемещено объектов:    " + std::to_string(stats_.objects_moved) + " (" + human(stats_.bytes_moved) + ")\n"
+               : std::string())
+       << "  наибольший своб. блок:  " << human(largest_free_block()) << "\n"
        << "  пиковое использование:  " << human(stats_.peak_used) << "\n"
        << "  занято сейчас:          " << live_objects_ << " объектов, " << human(used_) << "\n"
        << "  время сборок:           " << std::fixed << std::setprecision(3) << stats_.gc_time_ms << " мс\n";
