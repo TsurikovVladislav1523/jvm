@@ -480,6 +480,17 @@ h:
     CHECK_EQ(r.out, std::string("caught\n"));
 }
 
+TEST(vm_step_limit_stops_infinite_loop) {
+    VmOptions o;
+    o.max_steps = 1000;
+    auto r = run_source(".func main\nl:\n JMP l\n.end\n", "", o);
+    CHECK_EQ(r.code, int{kExitRuntimeError});
+    CHECK(contains(r.err, "превышен лимит шагов"));
+    o.max_steps = 4;  // ровно 4 инструкции укладываются в лимит
+    auto ok = run_source(".func main\n PUSH_INT 1\n PRINT\n PUSH_INT 2\n PRINT\n.end\n", "", o);
+    CHECK_EQ(ok.code, 0);
+}
+
 TEST(vm_virtual_dispatch_uses_runtime_class) {
     Program p = Assembler::assemble(kRichProgram, "rich.asm");
     std::istringstream in;

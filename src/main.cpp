@@ -40,6 +40,7 @@ const char* kUsage =
     "Опции запуска:\n"
     "  --trace                     печатать каждую выполняемую инструкцию и стек (в stderr)\n"
     "  --max-depth=N               предельная глубина стека вызовов (по умолчанию 10000)\n"
+    "  --max-steps=N               лимит выполненных инструкций (по умолчанию без лимита)\n"
     "  --heap=SIZE                 размер кучи в байтах, можно с K/M (по умолчанию 4M)\n"
     "  --gc=mark-compact|mark-sweep  алгоритм сборки мусора: с перемещением объектов\n"
     "                              (по умолчанию) или без перемещения\n"
@@ -135,6 +136,10 @@ int main(int argc, char** argv) {
             auto n = parse_size(a.substr(12));
             if (!n || *n == 0) return usage_error("некорректное значение в '" + a + "'");
             opts.max_call_depth = *n;
+        } else if (cmd == "run" && a.rfind("--max-steps=", 0) == 0) {
+            auto n = parse_size(a.substr(12));
+            if (!n || *n == 0) return usage_error("некорректное значение в '" + a + "'");
+            opts.max_steps = *n;
         } else if (cmd == "run" && a.rfind("--heap=", 0) == 0) {
             auto n = parse_size(a.substr(7));
             if (!n || *n < 256 || *n > (1u << 30)) return usage_error("размер кучи должен быть от 256 байт до 1G: '" + a + "'");
