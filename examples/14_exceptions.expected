@@ -1,0 +1,11 @@
+1) поймано: DIV: деление на ноль
+2) поймано: ValidationError{message=отрицательное значение, code=400}
+   это ValidationError? 1
+3) обработчик IndexOutOfBounds: ARRAY_LOAD: индекс 7 вне границ массива длины 3
+4) rethrower: перехватил, бросаю дальше
+4) main поймал после rethrow: GET_FIELD: обращение к null (ожидался объект)
+5) safe_div(7, 2) = 3
+   safe_div(7, 0) = -1
+6) поймано StackOverflowError: переполнение стека вызовов (глубина 10000) при вызове 'forever'
+7) READ_INT: конец ввода
+программа завершилась нормально

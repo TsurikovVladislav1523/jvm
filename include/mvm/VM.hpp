@@ -9,6 +9,13 @@
  *    не использует рекурсию C++ и ограничена только max_call_depth;
  *  - глобальные переменные;
  *  - куча (mvm::Heap) — все эти области являются корнями для сборщика мусора.
+ *
+ * Исключения ВМ: инструкция THROW или ошибка, которую программа может
+ * перехватить (деление на ноль, null, выход за границы...), создают объект
+ * исключения и запускают раскрутку стека: в каждом кадре, начиная с текущего,
+ * ищется подходящая запись таблицы обработчиков; кадры без обработчика
+ * снимаются. Если обработчик не найден — печатается сообщение и стек вызовов
+ * в точке возникновения, код завершения 3.
  */
 #pragma once
 
@@ -16,6 +23,7 @@
 #include <cstdint>
 #include <iosfwd>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "mvm/Errors.hpp"
@@ -89,6 +97,13 @@ private:
     uint32_t pop_ref(const char* op, ObjKind kind);
     uint32_t pop_instance(const char* op, uint32_t cls);
     void invoke_virtual(uint32_t cls, uint16_t slot);
+
+    // исключения
+    /// Сигнал главному циклу: подготовлено исключение pending_, нужна раскрутка.
+    struct PendingThrow {};
+    [[noreturn]] void raise(const char* builtin_class, const std::string& message);
+    void throw_value(Value exception);
+    uint32_t runtime_string(const std::string& s);
     std::string class_name_of(uint32_t ref) const;
     uint32_t allocate(ObjKind kind, uint32_t aux, uint32_t nslots);
     std::string describe_ref(uint32_t ref, bool with_address) const;
@@ -110,7 +125,11 @@ private:
     std::vector<Value> globals_;
     std::vector<Frame> frames_;
     Heap heap_;
+    Value pending_;                       ///< Исключение в процессе раскрутки (корень GC).
+    std::vector<std::string> runtime_strings_;  ///< Строки, созданные ВМ (сообщения исключений).
+    std::unordered_map<std::string, uint32_t> runtime_string_index_;
     bool halted_ = false;
+    bool uncaught_ = false;
 };
 
 }  // namespace mvm
