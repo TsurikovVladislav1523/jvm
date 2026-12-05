@@ -24,8 +24,8 @@ $(BUILD):
 	mkdir -p $(BUILD)
 
 test: $(BUILD)/mvm $(BUILD)/unit_tests
-	./$(BUILD)/unit_tests
-	$(PYTHON) tests/run_examples.py ./$(BUILD)/mvm examples
+	$(BUILD)/unit_tests
+	$(PYTHON) tests/run_examples.py $(BUILD)/mvm examples
 
 docs:
 	doxygen Doxyfile
