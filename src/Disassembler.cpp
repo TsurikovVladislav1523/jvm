@@ -8,6 +8,7 @@
 #include <set>
 #include <sstream>
 
+#include "mvm/Builtins.hpp"
 #include "mvm/Bytes.hpp"
 #include "mvm/Opcodes.hpp"
 
@@ -114,13 +115,7 @@ std::string Disassembler::disassemble(const Program& p) {
     // Встроенные классы ассемблер добавляет сам — их не выводим.
     for (std::size_t c = 0; c < p.classes.size(); ++c) {
         const ClassInfo& cls = p.classes[c];
-        if (cls.name.empty() || cls.name.front() == '$') continue;
-        bool builtin = false;
-        for (const char* b : {"Exception", "ArithmeticException", "NullPointerException",
-                              "IndexOutOfBoundsException", "NegativeArraySizeException", "StackOverflowError",
-                              "InputException"})
-            if (cls.name == b) builtin = true;
-        if (builtin) continue;
+        if (builtin::is_builtin_class(cls.name)) continue;
         os << "\n.class " << cls.name;
         std::size_t inherited = 0;
         if (cls.parent != kNone && cls.parent < p.classes.size()) {
