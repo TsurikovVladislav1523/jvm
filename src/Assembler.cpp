@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <functional>
 #include <limits>
 #include <map>
 #include <sstream>
@@ -49,6 +50,7 @@ struct ClassDecl {
     std::string parent;               ///< Имя родителя или пусто.
     std::size_t line = 0;             ///< Строка объявления.
     std::vector<std::string> fields;  ///< Собственные поля.
+    std::vector<std::size_t> field_lines;  ///< Строки объявления полей.
 };
 
 std::string upper(std::string s) {
@@ -97,7 +99,13 @@ public:
         for (FuncDecl& fd : funcs_)
             if (fd.index != kNone) encode_function(fd);
         resolve_entry();
-        if (!errors_.empty()) throw AssembleError(errors_);
+        if (!errors_.empty()) {
+            // сообщения упорядочиваются по номеру строки
+            std::stable_sort(errors_.begin(), errors_.end(), [this](const std::string& a, const std::string& b) {
+                return line_of_message(a) < line_of_message(b);
+            });
+            throw AssembleError(errors_);
+        }
         return std::move(program_);
     }
 
@@ -107,6 +115,13 @@ private:
         std::ostringstream os;
         os << file_ << ':' << line << ": ошибка: " << msg;
         errors_.push_back(os.str());
+    }
+
+    std::size_t line_of_message(const std::string& m) const {
+        std::size_t pos = file_.size() + 1;
+        std::size_t line = 0;
+        while (pos < m.size() && std::isdigit(static_cast<unsigned char>(m[pos]))) line = line * 10 + (m[pos++] - '0');
+        return line;
     }
 
     // ------------------------------------------------------------ лексер
@@ -268,6 +283,7 @@ private:
                             error(line.number, "некорректное имя поля '" + arg(i) + "'");
                         } else {
                             cur_class->fields.push_back(arg(i));
+                            cur_class->field_lines.push_back(line.number);
                         }
                     }
                     continue;
@@ -409,13 +425,143 @@ private:
         build_vtables();
     }
 
-    /// Классы: в этой версии ассемблера пока не поддерживаются.
+    /**
+     * @brief Построить таблицу классов.
+     *
+     * Классы упорядочиваются топологически (родитель раньше наследника),
+     * поэтому объявлять их можно в любом порядке. Поля наследника = поля
+     * родителя + собственные; совпадение имён полей в иерархии — ошибка.
+     */
     void build_classes() {
-        for (const ClassDecl& cd : classes_) error(cd.line, "классы пока не поддерживаются");
+        for (std::size_t i = 0; i < program_.classes.size(); ++i)
+            class_index_[program_.classes[i].name] = static_cast<uint32_t>(i);  // встроенные классы
+
+        std::unordered_map<std::string, std::size_t> decl;
+        for (std::size_t i = 0; i < classes_.size(); ++i) {
+            const ClassDecl& cd = classes_[i];
+            if (class_index_.count(cd.name) || decl.count(cd.name)) {
+                error(cd.line, "класс '" + cd.name + "' уже определён");
+                continue;
+            }
+            decl[cd.name] = i;
+        }
+        // топологическая сортировка обходом в глубину; state: 0 — не посещён, 1 — в обработке, 2 — готов
+        std::vector<int> state(classes_.size(), 0);
+        std::vector<std::size_t> order;
+        std::function<bool(std::size_t)> visit = [&](std::size_t i) -> bool {
+            if (state[i] == 2) return true;
+            if (state[i] == 1) {
+                error(classes_[i].line, "циклическое наследование с участием класса '" + classes_[i].name + "'");
+                return false;
+            }
+            state[i] = 1;
+            const std::string& parent = classes_[i].parent;
+            if (!parent.empty() && !class_index_.count(parent)) {
+                auto it = decl.find(parent);
+                if (it == decl.end()) {
+                    error(classes_[i].line, "неизвестный родительский класс '" + parent + "'");
+                    state[i] = 2;
+                    return false;
+                }
+                if (!visit(it->second)) {
+                    state[i] = 2;
+                    return false;
+                }
+            }
+            state[i] = 2;
+            order.push_back(i);
+            return true;
+        };
+        for (const auto& [name, i] : decl) (void)name, visit(i);
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            // устойчивый порядок: глубина в иерархии, затем порядок в файле
+            auto depth = [&](std::size_t k) {
+                int d = 0;
+                for (std::string p = classes_[k].parent; !p.empty() && decl.count(p) && d <= 1000; ++d)
+                    p = classes_[decl[p]].parent;
+                return d;
+            };
+            int da = depth(a), db = depth(b);
+            return da != db ? da < db : a < b;
+        });
+
+        for (std::size_t i : order) {
+            const ClassDecl& cd = classes_[i];
+            ClassInfo ci;
+            ci.name = cd.name;
+            if (!cd.parent.empty()) {
+                auto it = class_index_.find(cd.parent);
+                if (it == class_index_.end()) continue;  // ошибка уже выдана
+                ci.parent = it->second;
+                ci.fields = program_.classes[ci.parent].fields;
+            }
+            for (std::size_t k = 0; k < cd.fields.size(); ++k) {
+                const std::string& f = cd.fields[k];
+                if (std::find(ci.fields.begin(), ci.fields.end(), f) != ci.fields.end()) {
+                    error(cd.field_lines[k], "поле '" + f + "' уже есть в классе '" + cd.name + "' или его предке");
+                    continue;
+                }
+                ci.fields.push_back(f);
+            }
+            if (ci.fields.size() > 0xFFFF) error(cd.line, "слишком много полей в классе '" + cd.name + "'");
+            class_index_[cd.name] = static_cast<uint32_t>(program_.classes.size());
+            program_.classes.push_back(std::move(ci));
+        }
     }
 
-    /// Таблицы виртуальных методов (появятся вместе с объектной моделью).
-    void build_vtables() {}
+    /**
+     * @brief Построить таблицы виртуальных методов.
+     *
+     * vtable наследника начинается с копии vtable родителя. Метод
+     * наследника с тем же именем подменяет функцию в слоте родителя
+     * (переопределение, число параметров должно совпадать), новый метод
+     * добавляется в конец. Поэтому слот метода одинаков во всей иерархии,
+     * и INVOKE_VIRTUAL Базовый.метод работает для любого наследника.
+     */
+    void build_vtables() {
+        for (std::size_t c = 0; c < program_.classes.size(); ++c) {
+            ClassInfo& cls = program_.classes[c];
+            if (cls.parent != kNone) cls.vtable = program_.classes[cls.parent].vtable;
+            for (const FuncDecl& fd : funcs_) {
+                if (fd.index == kNone || fd.owner != cls.name) continue;
+                const Function& fn = program_.functions[fd.index];
+                bool overridden = false;
+                for (uint32_t& slot_fn : cls.vtable) {
+                    if (short_name(program_.functions[slot_fn].name) != fd.short_name) continue;
+                    if (program_.functions[slot_fn].num_params != fn.num_params) {
+                        error(fd.line, "метод '" + fd.name + "' переопределяет '" + program_.functions[slot_fn].name +
+                                           "' с другим числом параметров");
+                    }
+                    slot_fn = fd.index;
+                    overridden = true;
+                    break;
+                }
+                if (!overridden) cls.vtable.push_back(fd.index);
+            }
+            if (cls.vtable.size() > 0xFFFF) error(1, "слишком много методов в классе '" + cls.name + "'");
+        }
+    }
+
+    static std::string short_name(const std::string& full) {
+        auto dot = full.rfind('.');
+        return dot == std::string::npos ? full : full.substr(dot + 1);
+    }
+
+    /// Разобрать "Класс.член"; при ошибке возвращает kNone в номере класса.
+    std::pair<uint32_t, std::string> split_member(const std::string& text, std::size_t line, const std::string& mnem) {
+        auto dot = text.find('.');
+        if (dot == std::string::npos || dot == 0 || dot + 1 == text.size()) {
+            error(line, mnem + ": ожидается Класс.имя, получено '" + text + "'");
+            return {kNone, ""};
+        }
+        std::string cname = text.substr(0, dot);
+        auto it = class_index_.find(cname);
+        if (it == class_index_.end()) {
+            error(line, mnem + ": неизвестный класс '" + cname + "'");
+            return {kNone, ""};
+        }
+        return {it->second, text.substr(dot + 1)};
+    }
 
     // ------------------------------------------------------------ проход 2
     struct Patch {
@@ -553,8 +699,50 @@ private:
                 bytes::write_le<uint32_t>(code, idx);
                 break;
             }
-            default:
-                error(line.number, mnem + ": операнд этого типа пока не поддерживается");
+            case Operand::Class: {
+                uint32_t idx = 0;
+                if (auto it = class_index_.find(t.text); it != class_index_.end()) idx = it->second;
+                else error(line.number, mnem + ": неизвестный класс '" + t.text + "'");
+                bytes::write_le<uint32_t>(code, idx);
+                break;
+            }
+            case Operand::Field: {
+                auto [cls, member] = split_member(t.text, line.number, mnem);
+                uint16_t field = 0;
+                if (cls != kNone) {
+                    const auto& fields = program_.classes[cls].fields;
+                    auto it = std::find(fields.begin(), fields.end(), member);
+                    if (it == fields.end()) {
+                        error(line.number, mnem + ": в классе '" + program_.classes[cls].name + "' нет поля '" + member + "'");
+                    } else {
+                        field = static_cast<uint16_t>(it - fields.begin());
+                    }
+                }
+                bytes::write_le<uint32_t>(code, cls == kNone ? 0 : cls);
+                bytes::write_le<uint16_t>(code, field);
+                break;
+            }
+            case Operand::Method: {
+                auto [cls, member] = split_member(t.text, line.number, mnem);
+                uint16_t slot = 0;
+                if (cls != kNone) {
+                    const auto& vt = program_.classes[cls].vtable;
+                    bool found = false;
+                    for (std::size_t i = 0; i < vt.size(); ++i) {
+                        if (short_name(program_.functions[vt[i]].name) == member) {
+                            slot = static_cast<uint16_t>(i);
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found)
+                        error(line.number, mnem + ": у класса '" + program_.classes[cls].name + "' нет метода '" + member + "'");
+                }
+                bytes::write_le<uint32_t>(code, cls == kNone ? 0 : cls);
+                bytes::write_le<uint16_t>(code, slot);
+                break;
+            }
+            case Operand::None:
                 break;
         }
     }
@@ -590,6 +778,7 @@ private:
     std::unordered_map<std::string, int64_t> consts_;
     std::unordered_map<std::string, uint16_t> globals_;
     std::unordered_map<std::string, uint32_t> func_index_;
+    std::unordered_map<std::string, uint32_t> class_index_;
     std::unordered_map<std::string, uint32_t> string_index_;
     std::string entry_name_;
     std::size_t entry_line_ = 0;
