@@ -96,6 +96,12 @@ constexpr std::size_t operand_size(Operand k) {
     /* --- функции --- */                 \
     X(CALL,         0x50, Func)           \
     X(RET,          0x51, None)           \
+    X(INVOKE_VIRTUAL, 0x52, Method)       \
+    /* --- объекты --- */                 \
+    X(NEW_OBJ,      0x60, Class)          \
+    X(GET_FIELD,    0x61, Field)          \
+    X(SET_FIELD,    0x62, Field)          \
+    X(INSTANCEOF,   0x63, Class)          \
     /* --- массивы (куча) --- */          \
     X(NEW_ARRAY,    0x68, None)           \
     X(ARRAY_LOAD,   0x69, None)           \
