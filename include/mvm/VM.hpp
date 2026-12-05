@@ -7,7 +7,8 @@
  *  - стек локальных переменных (у кадра есть locals_base);
  *  - стек вызовов (кадры mvm::VM::Frame) — явный, рекурсия программы
  *    не использует рекурсию C++ и ограничена только max_call_depth;
- *  - глобальные переменные.
+ *  - глобальные переменные;
+ *  - куча (mvm::Heap) — все эти области являются корнями для сборщика мусора.
  */
 #pragma once
 
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "mvm/Errors.hpp"
+#include "mvm/Heap.hpp"
 #include "mvm/Program.hpp"
 #include "mvm/Value.hpp"
 
@@ -28,6 +30,11 @@ struct VmOptions {
     bool trace = false;                      ///< Печатать каждую инструкцию (--trace).
     std::size_t max_stack = 1u << 20;        ///< Предельный размер стека операндов (значений).
     std::size_t max_call_depth = 10000;      ///< Предельная глубина стека вызовов (--max-depth).
+    std::size_t heap_size = 4u << 20;        ///< Размер кучи в байтах (--heap=SIZE).
+    GcMode gc_mode = GcMode::MarkSweep;      ///< Алгоритм сборки мусора (--gc=...).
+    bool gc_stress = false;                  ///< Сборка перед каждым выделением (--gc-stress).
+    bool gc_log = false;                     ///< Журнал каждой сборки в stderr (--gc-log).
+    bool gc_stats = false;                   ///< Итоговая статистика кучи в stderr (--gc-stats).
 };
 
 /// Интерпретатор байткода.
@@ -41,6 +48,8 @@ public:
      * @param err     поток диагностики (ошибки, трассировка).
      */
     VM(const Program& program, VmOptions options, std::istream& in, std::ostream& out, std::ostream& err);
+    VM(const VM&) = delete;
+    VM& operator=(const VM&) = delete;
 
     /**
      * @brief Выполнить программу с точки входа.
@@ -48,8 +57,14 @@ public:
      */
     int run();
 
-    /// Текстовое представление значения (так его печатает PRINT).
-    std::string format_value(const Value& v) const;
+    /**
+     * @brief Текстовое представление значения (так его печатает PRINT).
+     * @param with_address для ссылок добавлять адрес в куче (трассировка).
+     */
+    std::string format_value(const Value& v, bool with_address = false) const;
+
+    /// Куча ВМ (для тестов и статистики).
+    const Heap& heap() const { return heap_; }
 
 private:
     /// Кадр стека вызовов.
@@ -71,6 +86,9 @@ private:
     Value pop();
     Value& top();
     int64_t pop_int(const char* op);
+    uint32_t pop_ref(const char* op, ObjKind kind);
+    uint32_t allocate(ObjKind kind, uint32_t aux, uint32_t nslots);
+    std::string describe_ref(uint32_t ref, bool with_address) const;
 
     // диагностика
     [[noreturn]] void fail(const std::string& message) const;
@@ -88,6 +106,7 @@ private:
     std::vector<Value> locals_;
     std::vector<Value> globals_;
     std::vector<Frame> frames_;
+    Heap heap_;
     bool halted_ = false;
 };
 

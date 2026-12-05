@@ -27,6 +27,7 @@ MODES = [
     ("text", [], None),
     ("bytecode", [], "bytecode"),
     ("disasm", [], "disasm"),
+    ("gc-stress", ["--gc-stress"], None),   # сборка мусора перед каждым выделением
 ]
 
 
