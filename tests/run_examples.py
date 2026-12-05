@@ -6,7 +6,9 @@
   * stdout сравнивается с NAME.expected;
   * код возврата сравнивается с NAME.exitcode (по умолчанию 0);
   * каждая строка NAME.expected_err должна встречаться в stderr;
-  * дополнительные опции запуска — в NAME.args (одна строка).
+  * дополнительные опции запуска — в NAME.args (одна строка);
+  * NAME.modes — список режимов (по одному в строке), если пример имеет
+    смысл не во всех режимах (например, зависит от алгоритма сборщика).
 
 Каждый пример прогоняется в нескольких режимах (см. MODES).
 
@@ -27,7 +29,9 @@ MODES = [
     ("text", [], None),
     ("bytecode", [], "bytecode"),
     ("disasm", [], "disasm"),
-    ("gc-stress", ["--gc-stress"], None),   # сборка мусора перед каждым выделением
+    # сборка мусора перед каждым выделением — в обоих режимах сборщика:
+    ("compact-stress", ["--gc=mark-compact", "--gc-stress"], None),
+    ("sweep-stress", ["--gc=mark-sweep", "--gc-stress"], None),
 ]
 
 
@@ -85,7 +89,11 @@ def main():
     total = 0
     with tempfile.TemporaryDirectory() as tmp:
         for src in cases:
+            allowed = read_opt(src.with_suffix(".modes"))
+            allowed = set(allowed.split()) if allowed else None
             for mode in MODES:
+                if allowed is not None and mode[0] not in allowed:
+                    continue
                 total += 1
                 problem = run_case(mvm, src, mode, Path(tmp))
                 label = f"{src.relative_to(root)} [{mode[0]}]"
