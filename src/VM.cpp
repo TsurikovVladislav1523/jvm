@@ -164,8 +164,7 @@ std::string VM::describe_ref(uint32_t ref, bool with_address) const {
     if (heap_.kind(ref) == ObjKind::Array) {
         s = "<массив[" + std::to_string(heap_.aux(ref)) + "]";
     } else {
-        uint32_t cls = heap_.aux(ref);
-        s = "<" + (cls < prog_.classes.size() ? prog_.classes[cls].name : std::string("?"));
+        s = "<" + class_name_of(ref);
     }
     if (with_address) s += "@" + hex4(ref);
     return s + ">";
@@ -194,10 +193,58 @@ std::string VM::format_value(const Value& v, bool with_address) const {
                 }
                 return s + "]";
             }
+            // Объект печатается с полями: Point{x=3, y=4}.
+            if (!with_address && heap_.is_object(ref) && heap_.kind(ref) == ObjKind::Object) {
+                const uint32_t cls = heap_.aux(ref);
+                std::string s = class_name_of(ref) + "{";
+                for (uint32_t i = 0; i < heap_.nslots(ref); ++i) {
+                    if (i) s += ", ";
+                    if (cls < prog_.classes.size() && i < prog_.classes[cls].fields.size()) s += prog_.classes[cls].fields[i] + "=";
+                    Value e = heap_.get(ref, i);
+                    s += e.is_ref() ? describe_ref(e.as_ref(), false) : format_value(e);
+                }
+                return s + "}";
+            }
             return describe_ref(ref, with_address);
         }
     }
     return "?";
+}
+
+std::string VM::class_name_of(uint32_t ref) const {
+    const uint32_t cls = heap_.aux(ref);
+    return cls < prog_.classes.size() ? prog_.classes[cls].name : "<класс?>";
+}
+
+/// Снять со стека объект и проверить, что он экземпляр класса @p cls (или наследника).
+uint32_t VM::pop_instance(const char* op, uint32_t cls) {
+    uint32_t ref = pop_ref(op, ObjKind::Object);
+    if (!prog_.is_subclass(heap_.aux(ref), cls))
+        fail(std::string(op) + ": объект класса " + class_name_of(ref) + " не является экземпляром " + prog_.classes[cls].name);
+    return ref;
+}
+
+/**
+ * Виртуальный вызов: получатель (this) — самый глубокий из аргументов
+ * метода на стеке. Функция берётся из vtable *фактического* класса
+ * получателя по слоту, вычисленному ассемблером для статического класса.
+ */
+void VM::invoke_virtual(uint32_t cls, uint16_t slot) {
+    const uint32_t declared = prog_.classes[cls].vtable[slot];
+    const std::size_t argc = prog_.functions[declared].num_params;
+    const std::size_t available = stack_.size() - frames_.back().stack_base;
+    const std::string mname = prog_.classes[cls].name + "." + prog_.method_name(cls, slot);
+    if (available < argc)
+        fail("INVOKE_VIRTUAL " + mname + ": ожидается аргументов (с this) — " + std::to_string(argc) + ", на стеке — " +
+             std::to_string(available));
+    const Value receiver = stack_[stack_.size() - argc];
+    if (receiver.is_null()) fail("INVOKE_VIRTUAL " + mname + ": вызов метода у null");
+    if (!receiver.is_ref() || !heap_.is_object(receiver.as_ref()) || heap_.kind(receiver.as_ref()) != ObjKind::Object)
+        fail("INVOKE_VIRTUAL " + mname + ": получатель не объект (" + format_value(receiver) + ")");
+    const uint32_t actual = heap_.aux(receiver.as_ref());
+    if (!prog_.is_subclass(actual, cls))
+        fail("INVOKE_VIRTUAL " + mname + ": объект класса " + prog_.classes[actual].name + " не является " + prog_.classes[cls].name);
+    call_function(prog_.classes[actual].vtable[slot]);
 }
 
 // ===================================================================== диагностика
@@ -374,6 +421,39 @@ void VM::execute() {
             case Op::RET: {
                 Value result = stack_.size() > fr.stack_base ? stack_.back() : Value::null();
                 do_return(result);
+                break;
+            }
+
+            case Op::INVOKE_VIRTUAL: invoke_virtual(bytes::read_u32(a), bytes::read_u16(a + 4)); break;
+
+            // ------------------------------------------------ объекты
+            case Op::NEW_OBJ: {
+                const uint32_t cls = bytes::read_u32(a);
+                const auto nfields = static_cast<uint32_t>(prog_.classes[cls].fields.size());
+                push(Value::ref(allocate(ObjKind::Object, cls, nfields)));
+                break;
+            }
+            case Op::GET_FIELD: {
+                const uint32_t cls = bytes::read_u32(a);
+                const uint16_t field = bytes::read_u16(a + 4);
+                const uint32_t obj = pop_instance("GET_FIELD", cls);
+                push(heap_.get(obj, field));
+                break;
+            }
+            case Op::SET_FIELD: {
+                const uint32_t cls = bytes::read_u32(a);
+                const uint16_t field = bytes::read_u16(a + 4);
+                Value v = pop();
+                const uint32_t obj = pop_instance("SET_FIELD", cls);
+                heap_.set(obj, field, v);
+                break;
+            }
+            case Op::INSTANCEOF: {
+                const uint32_t cls = bytes::read_u32(a);
+                Value v = pop();
+                bool yes = v.is_ref() && heap_.is_object(v.as_ref()) && heap_.kind(v.as_ref()) == ObjKind::Object &&
+                           prog_.is_subclass(heap_.aux(v.as_ref()), cls);
+                push(Value::integer(yes ? 1 : 0));
                 break;
             }
 

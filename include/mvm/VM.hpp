@@ -87,6 +87,9 @@ private:
     Value& top();
     int64_t pop_int(const char* op);
     uint32_t pop_ref(const char* op, ObjKind kind);
+    uint32_t pop_instance(const char* op, uint32_t cls);
+    void invoke_virtual(uint32_t cls, uint16_t slot);
+    std::string class_name_of(uint32_t ref) const;
     uint32_t allocate(ObjKind kind, uint32_t aux, uint32_t nslots);
     std::string describe_ref(uint32_t ref, bool with_address) const;
 
