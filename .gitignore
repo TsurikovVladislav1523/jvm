@@ -1,0 +1,11 @@
+build/
+build-*/
+cmake-build-*/
+docs/html/
+docs/latex/
+*.mvm
+!examples/**/*.mvm
+.DS_Store
+.vscode/
+.idea/
+__pycache__/
