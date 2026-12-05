@@ -31,7 +31,16 @@ int64_t wrap_mul(int64_t a, int64_t b) { return static_cast<int64_t>(static_cast
 }  // namespace
 
 VM::VM(const Program& program, VmOptions options, std::istream& in, std::ostream& out, std::ostream& err)
-    : prog_(program), opts_(options), in_(in), out_(out), err_(err) {}
+    : prog_(program), opts_(options), in_(in), out_(out), err_(err), heap_(options.heap_size, options.gc_mode) {
+    // Корни сборщика мусора: всё, откуда программа может достать ссылку.
+    heap_.set_roots([this](const Heap::RootVisitor& visit) {
+        for (Value& v : stack_) visit(v);
+        for (Value& v : locals_) visit(v);
+        for (Value& v : globals_) visit(v);
+    });
+    heap_.set_stress(opts_.gc_stress);
+    if (opts_.gc_log) heap_.set_log(&err_);
+}
 
 // ===================================================================== запуск
 
@@ -52,9 +61,11 @@ int VM::run() {
     } catch (const RuntimeError& e) {
         out_.flush();
         err_ << e.what() << "\n";
+        if (opts_.gc_stats) heap_.print_stats(err_);
         return kExitRuntimeError;
     }
     out_.flush();
+    if (opts_.gc_stats) heap_.print_stats(err_);
     return kExitOk;
 }
 
@@ -124,15 +135,67 @@ int64_t VM::pop_int(const char* op) {
     return v.raw;
 }
 
+/// Снять со стека ссылку на блок вида @p kind (с проверкой null и типа).
+uint32_t VM::pop_ref(const char* op, ObjKind kind) {
+    Value v = pop();
+    const char* want = kind == ObjKind::Array ? "массив" : "объект";
+    if (v.is_null()) fail(std::string(op) + ": обращение к null (ожидался " + want + ")");
+    if (!v.is_ref()) fail(std::string(op) + ": ожидался " + want + ", получено " + tag_name(v.tag) + " (" + format_value(v) + ")");
+    if (!heap_.is_object(v.as_ref())) fail(std::string(op) + ": недействительная ссылка " + hex4(v.as_ref()));
+    if (heap_.kind(v.as_ref()) != kind)
+        fail(std::string(op) + ": ожидался " + want + ", получено " + describe_ref(v.as_ref(), false));
+    return v.as_ref();
+}
+
+/// Выделить блок в куче; нехватка памяти — фатальная ошибка с подробностями.
+uint32_t VM::allocate(ObjKind kind, uint32_t aux, uint32_t nslots) {
+    try {
+        return heap_.allocate(kind, aux, nslots);
+    } catch (const HeapExhausted& e) {
+        fail(std::string("недостаточно памяти в куче: ") + e.what());
+    }
+}
+
 // ===================================================================== вывод
 
-std::string VM::format_value(const Value& v) const {
+std::string VM::describe_ref(uint32_t ref, bool with_address) const {
+    std::string s;
+    if (!heap_.is_object(ref)) return "<недействительная ссылка " + hex4(ref) + ">";
+    if (heap_.kind(ref) == ObjKind::Array) {
+        s = "<массив[" + std::to_string(heap_.aux(ref)) + "]";
+    } else {
+        uint32_t cls = heap_.aux(ref);
+        s = "<" + (cls < prog_.classes.size() ? prog_.classes[cls].name : std::string("?"));
+    }
+    if (with_address) s += "@" + hex4(ref);
+    return s + ">";
+}
+
+std::string VM::format_value(const Value& v, bool with_address) const {
     switch (v.tag) {
         case Tag::Null: return "null";
         case Tag::Int: return std::to_string(v.raw);
         case Tag::Str:
             return v.raw >= 0 && static_cast<std::size_t>(v.raw) < prog_.strings.size() ? prog_.strings[v.raw] : "<строка?>";
-        case Tag::Ref: return "<ref " + hex4(v.as_ref()) + ">";
+        case Tag::Ref: {
+            const uint32_t ref = v.as_ref();
+            // Массив печатается поэлементно (вложенные ссылки — кратко), объект — именем класса.
+            if (!with_address && heap_.is_object(ref) && heap_.kind(ref) == ObjKind::Array) {
+                std::string s = "[";
+                const uint32_t n = heap_.aux(ref);
+                for (uint32_t i = 0; i < n; ++i) {
+                    if (i) s += ", ";
+                    if (i == 64) {
+                        s += "... всего " + std::to_string(n);
+                        break;
+                    }
+                    Value e = heap_.get(ref, i);
+                    s += e.is_ref() ? describe_ref(e.as_ref(), false) : format_value(e);
+                }
+                return s + "]";
+            }
+            return describe_ref(ref, with_address);
+        }
     }
     return "?";
 }
@@ -184,7 +247,7 @@ void VM::trace_instruction(const Frame& f) const {
     line += " | стек: [";
     for (std::size_t i = f.stack_base; i < stack_.size(); ++i) {
         if (i > f.stack_base) line += ", ";
-        line += stack_[i].is_str() ? Disassembler::quote(format_value(stack_[i])) : format_value(stack_[i]);
+        line += stack_[i].is_str() ? Disassembler::quote(format_value(stack_[i])) : format_value(stack_[i], true);
     }
     line += "]";
     err_ << line << "\n";
@@ -314,6 +377,37 @@ void VM::execute() {
                 break;
             }
 
+            // ------------------------------------------------ массивы
+            case Op::NEW_ARRAY: {
+                int64_t n = pop_int("NEW_ARRAY");
+                if (n < 0) fail("NEW_ARRAY: отрицательный размер массива " + std::to_string(n));
+                if (n > 0x7FFFFFFF) fail("NEW_ARRAY: слишком большой массив (" + std::to_string(n) + ")");
+                push(Value::ref(allocate(ObjKind::Array, static_cast<uint32_t>(n), static_cast<uint32_t>(n))));
+                break;
+            }
+            case Op::ARRAY_LOAD: {
+                int64_t i = pop_int("ARRAY_LOAD");
+                uint32_t arr = pop_ref("ARRAY_LOAD", ObjKind::Array);
+                if (i < 0 || i >= heap_.aux(arr))
+                    fail("ARRAY_LOAD: индекс " + std::to_string(i) + " вне границ массива длины " + std::to_string(heap_.aux(arr)));
+                push(heap_.get(arr, static_cast<uint32_t>(i)));
+                break;
+            }
+            case Op::ARRAY_STORE: {
+                Value v = pop();
+                int64_t i = pop_int("ARRAY_STORE");
+                uint32_t arr = pop_ref("ARRAY_STORE", ObjKind::Array);
+                if (i < 0 || i >= heap_.aux(arr))
+                    fail("ARRAY_STORE: индекс " + std::to_string(i) + " вне границ массива длины " + std::to_string(heap_.aux(arr)));
+                heap_.set(arr, static_cast<uint32_t>(i), v);
+                break;
+            }
+            case Op::ARRAY_LEN: {
+                uint32_t arr = pop_ref("ARRAY_LEN", ObjKind::Array);
+                push(Value::integer(heap_.aux(arr)));
+                break;
+            }
+
             // ------------------------------------------------ ввод-вывод
             case Op::PRINT: out_ << format_value(pop()) << '\n'; break;
             case Op::WRITE: out_ << format_value(pop()); break;
@@ -326,6 +420,7 @@ void VM::execute() {
             }
 
             // ------------------------------------------------ служебные
+            case Op::GC: heap_.collect("инструкция GC"); break;
             case Op::HALT: halted_ = true; break;
         }
     }
