@@ -31,7 +31,7 @@ struct VmOptions {
     std::size_t max_stack = 1u << 20;        ///< Предельный размер стека операндов (значений).
     std::size_t max_call_depth = 10000;      ///< Предельная глубина стека вызовов (--max-depth).
     std::size_t heap_size = 4u << 20;        ///< Размер кучи в байтах (--heap=SIZE).
-    GcMode gc_mode = GcMode::MarkSweep;      ///< Алгоритм сборки мусора (--gc=...).
+    GcMode gc_mode = GcMode::MarkCompact;    ///< Алгоритм сборки мусора (--gc=...).
     bool gc_stress = false;                  ///< Сборка перед каждым выделением (--gc-stress).
     bool gc_log = false;                     ///< Журнал каждой сборки в stderr (--gc-log).
     bool gc_stats = false;                   ///< Итоговая статистика кучи в stderr (--gc-stats).
