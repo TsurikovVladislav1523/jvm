@@ -1,0 +1,7 @@
+циклическое наследование
+e10_class_errors.asm:10: ошибка: поле 'x' уже есть в классе 'Derived' или его предке
+e10_class_errors.asm:12: ошибка: неизвестный родительский класс 'Missing'
+e10_class_errors.asm:18: ошибка: метод 'Derived.f' переопределяет 'Base.f' с другим числом параметров
+e10_class_errors.asm:24: ошибка: GET_FIELD: в классе 'Base' нет поля 'y'
+e10_class_errors.asm:25: ошибка: INVOKE_VIRTUAL: у класса 'Base' нет метода 'g'
+e10_class_errors.asm:26: ошибка: NEW_OBJ: неизвестный класс 'Nobody'

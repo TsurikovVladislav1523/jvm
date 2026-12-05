@@ -1,0 +1,10 @@
+круг: площадь = 12
+прямоугольник: площадь = 15
+[квадрат] квадрат: площадь = 16
+фигура: площадь = 0
+суммарная площадь = 43
+квадрат instanceof Rect = 1
+квадрат instanceof Circle = 0
+null instanceof Shape = 0
+Square{name=квадрат, w=4, h=4}
+[<Circle>, <Rect>, <Square>, <Shape>]
