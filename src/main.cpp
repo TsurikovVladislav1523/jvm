@@ -38,7 +38,8 @@ const char* kUsage =
     "  mvm --help | --version\n"
     "\n"
     "Опции запуска:\n"
-    "  --trace                     печатать каждую выполняемую инструкцию и стек (в stderr)\n";
+    "  --trace                     печатать каждую выполняемую инструкцию и стек (в stderr)\n"
+    "  --max-depth=N               предельная глубина стека вызовов (по умолчанию 10000)\n";
 
 /// Прочитать файл целиком; std::nullopt, если открыть не удалось.
 std::optional<std::string> read_file(const std::string& path) {
@@ -66,6 +67,20 @@ mvm::Program load_program(const std::string& path, bool debug_info = true) {
     }
     mvm::validate_program(prog);
     return prog;
+}
+
+/// Разобрать неотрицательное число с необязательным суффиксом K/M (×1024, ×1024²).
+std::optional<std::size_t> parse_size(const std::string& s) {
+    if (s.empty()) return std::nullopt;
+    std::size_t mult = 1;
+    std::string digits = s;
+    char last = s.back();
+    if (last == 'K' || last == 'k') mult = 1024;
+    if (last == 'M' || last == 'm') mult = 1024 * 1024;
+    if (mult != 1) digits.pop_back();
+    if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos || digits.size() > 15)
+        return std::nullopt;
+    return static_cast<std::size_t>(std::stoull(digits)) * mult;
 }
 
 int usage_error(const std::string& msg) {
@@ -110,6 +125,10 @@ int main(int argc, char** argv) {
             debug_info = false;
         } else if (cmd == "run" && a == "--trace") {
             opts.trace = true;
+        } else if (cmd == "run" && a.rfind("--max-depth=", 0) == 0) {
+            auto n = parse_size(a.substr(12));
+            if (!n || *n == 0) return usage_error("некорректное значение в '" + a + "'");
+            opts.max_call_depth = *n;
         } else if (!a.empty() && a[0] == '-') {
             return usage_error("неизвестная опция '" + a + "'");
         } else if (input.empty()) {
