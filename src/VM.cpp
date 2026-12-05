@@ -54,6 +54,7 @@ int VM::run() {
     pending_ = Value::null();
     halted_ = false;
     uncaught_ = false;
+    steps_ = 0;
 
     if (prog_.entry >= prog_.functions.size()) {
         err_ << "ошибка: в программе нет точки входа\n";
@@ -398,6 +399,10 @@ void VM::execute() {
             continue;
         }
         fr.instr_pc = fr.pc;
+        // Лимит шагов: гарантирует, что программа (в том числе с бесконечным
+        // циклом) завершится за ограниченное число инструкций. Перехватить нельзя.
+        if (opts_.max_steps && ++steps_ > opts_.max_steps)
+            fail("превышен лимит шагов исполнения (" + std::to_string(opts_.max_steps) + " инструкций)");
         if (opts_.trace) trace_instruction(fr);
 
         const uint8_t opcode = fn.code[fr.pc];
