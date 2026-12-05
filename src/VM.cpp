@@ -41,7 +41,7 @@ VM::VM(const Program& program, VmOptions options, std::istream& in, std::ostream
         visit(pending_);
     });
     heap_.set_stress(opts_.gc_stress);
-    if (opts_.gc_log) heap_.set_log(&err_);
+    if (opts_.gc_log || opts_.trace) heap_.set_log(&err_);  // при трассировке видны и сборки мусора
 }
 
 // ===================================================================== запуск
@@ -198,6 +198,12 @@ void VM::throw_value(Value exception) {
     pending_ = exception;
     const uint32_t cls = heap_.aux(exception.as_ref());
     const std::string trace = stack_trace();  // запоминаем, где возникло исключение
+    if (opts_.trace) {
+        const uint32_t r = exception.as_ref();
+        err_ << "[trace] исключение " << class_name_of(r);
+        if (heap_.nslots(r) > 0 && !heap_.get(r, 0).is_null()) err_ << ": " << format_value(heap_.get(r, 0));
+        err_ << "\n";
+    }
 
     while (!frames_.empty()) {
         Frame& f = frames_.back();
@@ -208,9 +214,12 @@ void VM::throw_value(Value exception) {
                 stack_.push_back(pending_);
                 pending_ = Value::null();
                 f.pc = h.handler;
+                if (opts_.trace)
+                    err_ << "[trace]   обработчик найден: " << fn.name << " " << hex4(h.handler) << "\n";
                 return;
             }
         }
+        if (opts_.trace) err_ << "[trace]   снят кадр " << fn.name << " (обработчика нет)\n";
         locals_.resize(f.locals_base);
         stack_.resize(f.stack_base);
         frames_.pop_back();
