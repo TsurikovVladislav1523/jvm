@@ -47,7 +47,7 @@ int VM::run() {
         return kExitLoadError;
     }
     try {
-        push_frame(prog_.entry);
+        push_frame(prog_.entry, 0);
         execute();
     } catch (const RuntimeError& e) {
         out_.flush();
@@ -58,14 +58,37 @@ int VM::run() {
     return kExitOk;
 }
 
-void VM::push_frame(uint32_t fn_index) {
+void VM::push_frame(uint32_t fn_index, std::size_t stack_base) {
     const Function& fn = prog_.functions[fn_index];
     Frame f;
     f.fn = fn_index;
     f.locals_base = locals_.size();
-    f.stack_base = stack_.size();
+    f.stack_base = stack_base;
     locals_.resize(locals_.size() + fn.num_locals, Value::null());
     frames_.push_back(f);
+}
+
+/**
+ * Вызов функции: аргументы снимаются со стека операндов вызывающего кадра
+ * и становятся первыми локальными переменными нового кадра
+ * (первый аргумент — в переменной 0). Стек операндов вызываемой функции
+ * начинается с того места, где лежали аргументы.
+ */
+void VM::call_function(uint32_t fn_index) {
+    const Function& callee = prog_.functions[fn_index];
+    if (frames_.size() >= opts_.max_call_depth)
+        fail("переполнение стека вызовов (глубина " + std::to_string(opts_.max_call_depth) + ") при вызове '" +
+             callee.name + "'");
+    const std::size_t argc = callee.num_params;
+    const std::size_t available = stack_.size() - frames_.back().stack_base;
+    if (available < argc)
+        fail("вызов '" + callee.name + "': ожидается аргументов — " + std::to_string(argc) + ", на стеке — " +
+             std::to_string(available));
+    const std::size_t args_start = stack_.size() - argc;
+    push_frame(fn_index, args_start);
+    const std::size_t base = frames_.back().locals_base;
+    for (std::size_t i = 0; i < argc; ++i) locals_[base + i] = stack_[args_start + i];
+    stack_.resize(args_start);
 }
 
 void VM::do_return(Value result) {
@@ -124,14 +147,17 @@ std::string VM::location(const Frame& f) const {
 }
 
 std::string VM::stack_trace() const {
+    // Длинный стек (глубокая рекурсия) сокращается: 10 верхних и 5 нижних кадров.
     std::string s = "стек вызовов (последний вызов сверху):";
-    std::size_t n = 0;
-    for (auto it = frames_.rbegin(); it != frames_.rend(); ++it, ++n) {
-        if (n == 32 && frames_.size() > 40) {
-            s += "\n    ... пропущено " + std::to_string(frames_.size() - 40) + " кадров ...";
-            it += static_cast<std::ptrdiff_t>(frames_.size() - 40);
+    const std::size_t n = frames_.size();
+    for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t i = n - 1 - k;  // индекс кадра, сверху вниз
+        if (n > 15 && k == 10) {
+            s += "\n    ... пропущено кадров: " + std::to_string(n - 15) + " ...";
+            k = n - 6;
+            continue;
         }
-        s += "\n    #" + std::to_string(frames_.rend() - it - 1) + " " + location(*it);
+        s += "\n    #" + std::to_string(i) + " " + location(frames_[i]);
     }
     return s;
 }
@@ -281,6 +307,7 @@ void VM::execute() {
             }
 
             // ------------------------------------------------ функции
+            case Op::CALL: call_function(bytes::read_u32(a)); break;  // fr больше не действителен
             case Op::RET: {
                 Value result = stack_.size() > fr.stack_base ? stack_.back() : Value::null();
                 do_return(result);
