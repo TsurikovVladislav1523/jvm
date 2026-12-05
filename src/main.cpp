@@ -6,6 +6,7 @@
  * @code
  *   mvm run <программа.asm|программа.mvm> [опции]
  *   mvm <программа> [опции]                 — то же, что run
+ *   mvm asm <программа.asm> -o <программа.mvm> [--no-debug]
  *   mvm disasm <программа>
  * @endcode
  */
@@ -18,8 +19,10 @@
 #include <vector>
 
 #include "mvm/Assembler.hpp"
+#include "mvm/BytecodeFile.hpp"
 #include "mvm/Disassembler.hpp"
 #include "mvm/Errors.hpp"
+#include "mvm/Validator.hpp"
 #include "mvm/VM.hpp"
 #include "mvm/Version.hpp"
 
@@ -29,7 +32,9 @@ const char* kUsage =
     "Использование:\n"
     "  mvm run <файл> [опции]      выполнить программу (.asm — текст, .mvm — байткод)\n"
     "  mvm <файл> [опции]          то же, что run\n"
-    "  mvm disasm <файл>           дизассемблировать программу\n"
+    "  mvm asm <файл.asm> -o <файл.mvm> [--no-debug]\n"
+    "                              собрать байткод в бинарный файл\n"
+    "  mvm disasm <файл>           дизассемблировать программу (вывод — снова корректный .asm)\n"
     "  mvm --help | --version\n"
     "\n"
     "Опции запуска:\n"
@@ -42,11 +47,25 @@ std::optional<std::string> read_file(const std::string& path) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-/// Загрузить программу из файла (исходный текст).
-mvm::Program load_program(const std::string& path) {
+/**
+ * @brief Загрузчик: прочитать программу из файла.
+ *
+ * Формат определяется по содержимому, а не по расширению: файл,
+ * начинающийся с сигнатуры "MVMB", загружается как байткод, иначе
+ * ассемблируется как текст. После загрузки программа проверяется
+ * валидатором.
+ */
+mvm::Program load_program(const std::string& path, bool debug_info = true) {
     auto data = read_file(path);
     if (!data) throw mvm::LoadError("не удалось открыть файл '" + path + "'");
-    return mvm::Assembler::assemble(*data, path);
+    mvm::Program prog;
+    if (mvm::bytecode::has_magic(*data)) {
+        prog = mvm::bytecode::deserialize(std::vector<uint8_t>(data->begin(), data->end()));
+    } else {
+        prog = mvm::Assembler::assemble(*data, path, debug_info);
+    }
+    mvm::validate_program(prog);
+    return prog;
 }
 
 int usage_error(const std::string& msg) {
@@ -71,7 +90,7 @@ int main(int argc, char** argv) {
     }
 
     std::vector<std::string> rest;
-    if (cmd == "run" || cmd == "disasm") {
+    if (cmd == "run" || cmd == "disasm" || cmd == "asm") {
         rest.assign(args.begin() + 1, args.end());
     } else {
         rest = args;
@@ -79,10 +98,17 @@ int main(int argc, char** argv) {
     }
 
     std::string input;
+    std::string output;
+    bool debug_info = true;
     mvm::VmOptions opts;
     for (std::size_t i = 0; i < rest.size(); ++i) {
         const std::string& a = rest[i];
-        if (a == "--trace") {
+        if (cmd == "asm" && a == "-o") {
+            if (i + 1 >= rest.size()) return usage_error("после -o нужно имя выходного файла");
+            output = rest[++i];
+        } else if (cmd == "asm" && a == "--no-debug") {
+            debug_info = false;
+        } else if (cmd == "run" && a == "--trace") {
             opts.trace = true;
         } else if (!a.empty() && a[0] == '-') {
             return usage_error("неизвестная опция '" + a + "'");
@@ -93,9 +119,18 @@ int main(int argc, char** argv) {
         }
     }
     if (input.empty()) return usage_error("не указан файл программы");
+    if (cmd == "asm" && output.empty()) return usage_error("для asm нужно указать выходной файл: -o <файл.mvm>");
 
     try {
-        mvm::Program prog = load_program(input);
+        mvm::Program prog = load_program(input, debug_info);
+        if (cmd == "asm") {
+            std::vector<uint8_t> bin = mvm::bytecode::serialize(prog);
+            std::ofstream out(output, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(bin.data()), static_cast<std::streamsize>(bin.size()));
+            if (!out) throw mvm::LoadError("не удалось записать файл '" + output + "'");
+            std::cout << "записано " << bin.size() << " байт в " << output << "\n";
+            return mvm::kExitOk;
+        }
         if (cmd == "disasm") {
             std::cout << mvm::Disassembler::disassemble(prog);
             return mvm::kExitOk;
