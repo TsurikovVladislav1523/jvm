@@ -41,6 +41,8 @@ const char* kUsage =
     "  --trace                     печатать каждую выполняемую инструкцию и стек (в stderr)\n"
     "  --max-depth=N               предельная глубина стека вызовов (по умолчанию 10000)\n"
     "  --heap=SIZE                 размер кучи в байтах, можно с K/M (по умолчанию 4M)\n"
+    "  --gc=mark-compact|mark-sweep  алгоритм сборки мусора: с перемещением объектов\n"
+    "                              (по умолчанию) или без перемещения\n"
     "  --gc-log                    печатать сведения о каждой сборке мусора (в stderr)\n"
     "  --gc-stats                  печатать статистику кучи после завершения (в stderr)\n"
     "  --gc-stress                 собирать мусор перед каждым выделением памяти (отладка ВМ)\n";
@@ -137,6 +139,12 @@ int main(int argc, char** argv) {
             auto n = parse_size(a.substr(7));
             if (!n || *n < 256 || *n > (1u << 30)) return usage_error("размер кучи должен быть от 256 байт до 1G: '" + a + "'");
             opts.heap_size = *n;
+        } else if (cmd == "run" && a == "--gc=mark-compact") {
+            opts.gc_mode = mvm::GcMode::MarkCompact;
+        } else if (cmd == "run" && a == "--gc=mark-sweep") {
+            opts.gc_mode = mvm::GcMode::MarkSweep;
+        } else if (cmd == "run" && a.rfind("--gc=", 0) == 0) {
+            return usage_error("неизвестный алгоритм сборки мусора в '" + a + "' (mark-compact или mark-sweep)");
         } else if (cmd == "run" && a == "--gc-log") {
             opts.gc_log = true;
         } else if (cmd == "run" && a == "--gc-stats") {
