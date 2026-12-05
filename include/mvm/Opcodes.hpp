@@ -107,6 +107,8 @@ constexpr std::size_t operand_size(Operand k) {
     X(ARRAY_LOAD,   0x69, None)           \
     X(ARRAY_STORE,  0x6A, None)           \
     X(ARRAY_LEN,    0x6B, None)           \
+    /* --- исключения --- */              \
+    X(THROW,        0x70, None)           \
     /* --- ввод-вывод --- */              \
     X(PRINT,        0x80, None)           \
     X(WRITE,        0x81, None)           \

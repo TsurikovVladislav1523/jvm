@@ -10,6 +10,7 @@
 #include <ostream>
 #include <sstream>
 
+#include "mvm/Builtins.hpp"
 #include "mvm/Bytes.hpp"
 #include "mvm/Disassembler.hpp"
 #include "mvm/Opcodes.hpp"
@@ -37,6 +38,7 @@ VM::VM(const Program& program, VmOptions options, std::istream& in, std::ostream
         for (Value& v : stack_) visit(v);
         for (Value& v : locals_) visit(v);
         for (Value& v : globals_) visit(v);
+        visit(pending_);
     });
     heap_.set_stress(opts_.gc_stress);
     if (opts_.gc_log) heap_.set_log(&err_);
@@ -49,7 +51,9 @@ int VM::run() {
     locals_.clear();
     frames_.clear();
     globals_.assign(prog_.globals.size(), Value::null());
+    pending_ = Value::null();
     halted_ = false;
+    uncaught_ = false;
 
     if (prog_.entry >= prog_.functions.size()) {
         err_ << "ошибка: в программе нет точки входа\n";
@@ -66,7 +70,7 @@ int VM::run() {
     }
     out_.flush();
     if (opts_.gc_stats) heap_.print_stats(err_);
-    return kExitOk;
+    return uncaught_ ? kExitUncaughtException : kExitOk;
 }
 
 void VM::push_frame(uint32_t fn_index, std::size_t stack_base) {
@@ -88,8 +92,8 @@ void VM::push_frame(uint32_t fn_index, std::size_t stack_base) {
 void VM::call_function(uint32_t fn_index) {
     const Function& callee = prog_.functions[fn_index];
     if (frames_.size() >= opts_.max_call_depth)
-        fail("переполнение стека вызовов (глубина " + std::to_string(opts_.max_call_depth) + ") при вызове '" +
-             callee.name + "'");
+        raise(builtin::kStackOverflow, "переполнение стека вызовов (глубина " + std::to_string(opts_.max_call_depth) +
+                                           ") при вызове '" + callee.name + "'");
     const std::size_t argc = callee.num_params;
     const std::size_t available = stack_.size() - frames_.back().stack_base;
     if (available < argc)
@@ -139,7 +143,7 @@ int64_t VM::pop_int(const char* op) {
 uint32_t VM::pop_ref(const char* op, ObjKind kind) {
     Value v = pop();
     const char* want = kind == ObjKind::Array ? "массив" : "объект";
-    if (v.is_null()) fail(std::string(op) + ": обращение к null (ожидался " + want + ")");
+    if (v.is_null()) raise(builtin::kNullPointer, std::string(op) + ": обращение к null (ожидался " + want + ")");
     if (!v.is_ref()) fail(std::string(op) + ": ожидался " + want + ", получено " + tag_name(v.tag) + " (" + format_value(v) + ")");
     if (!heap_.is_object(v.as_ref())) fail(std::string(op) + ": недействительная ссылка " + hex4(v.as_ref()));
     if (heap_.kind(v.as_ref()) != kind)
@@ -154,6 +158,73 @@ uint32_t VM::allocate(ObjKind kind, uint32_t aux, uint32_t nslots) {
     } catch (const HeapExhausted& e) {
         fail(std::string("недостаточно памяти в куче: ") + e.what());
     }
+}
+
+// ===================================================================== исключения
+
+/// Строка, созданная во время выполнения; индекс продолжает пул строк программы.
+uint32_t VM::runtime_string(const std::string& s) {
+    auto it = runtime_string_index_.find(s);
+    if (it != runtime_string_index_.end()) return it->second;
+    auto idx = static_cast<uint32_t>(prog_.strings.size() + runtime_strings_.size());
+    runtime_strings_.push_back(s);
+    runtime_string_index_.emplace(s, idx);
+    return idx;
+}
+
+/**
+ * Возбудить встроенное исключение: создать объект класса @p builtin_class
+ * с полем message и прервать текущую инструкцию (C++-исключение
+ * PendingThrow ловит главный цикл и запускает раскрутку стека ВМ).
+ */
+void VM::raise(const char* builtin_class, const std::string& message) {
+    auto cls = prog_.find_class(builtin_class);
+    if (!cls) fail(message);  // в программе нет встроенных классов — остаётся фатальная ошибка
+    const uint32_t obj = allocate(ObjKind::Object, *cls, static_cast<uint32_t>(prog_.classes[*cls].fields.size()));
+    heap_.set(obj, 0, Value::str(runtime_string(message)));
+    pending_ = Value::ref(obj);
+    throw PendingThrow{};
+}
+
+/**
+ * Раскрутка стека. В каждом кадре (сверху вниз) по таблице обработчиков
+ * ищется запись, диапазон которой содержит адрес текущей инструкции кадра
+ * (для вызывающих кадров — адрес инструкции CALL), а класс совпадает с
+ * классом исключения или является его предком. Найден — стек операндов
+ * кадра очищается, на него кладётся исключение, выполнение продолжается с
+ * обработчика. Нет — кадр снимается.
+ */
+void VM::throw_value(Value exception) {
+    pending_ = exception;
+    const uint32_t cls = heap_.aux(exception.as_ref());
+    const std::string trace = stack_trace();  // запоминаем, где возникло исключение
+
+    while (!frames_.empty()) {
+        Frame& f = frames_.back();
+        const Function& fn = prog_.functions[f.fn];
+        for (const ExceptionEntry& h : fn.handlers) {
+            if (f.instr_pc >= h.start && f.instr_pc < h.end && (h.class_id == kNone || prog_.is_subclass(cls, h.class_id))) {
+                stack_.resize(f.stack_base);
+                stack_.push_back(pending_);
+                pending_ = Value::null();
+                f.pc = h.handler;
+                return;
+            }
+        }
+        locals_.resize(f.locals_base);
+        stack_.resize(f.stack_base);
+        frames_.pop_back();
+    }
+
+    // обработчик не найден
+    out_.flush();
+    const uint32_t ref = pending_.as_ref();
+    err_ << "необработанное исключение " << class_name_of(ref);
+    if (heap_.nslots(ref) > 0 && !heap_.get(ref, 0).is_null()) err_ << ": " << format_value(heap_.get(ref, 0));
+    err_ << "\n  " << trace << "\n";
+    pending_ = Value::null();
+    uncaught_ = true;
+    halted_ = true;
 }
 
 // ===================================================================== вывод
@@ -174,8 +245,13 @@ std::string VM::format_value(const Value& v, bool with_address) const {
     switch (v.tag) {
         case Tag::Null: return "null";
         case Tag::Int: return std::to_string(v.raw);
-        case Tag::Str:
-            return v.raw >= 0 && static_cast<std::size_t>(v.raw) < prog_.strings.size() ? prog_.strings[v.raw] : "<строка?>";
+        case Tag::Str: {
+            const auto idx = static_cast<std::size_t>(v.raw);
+            if (v.raw >= 0 && idx < prog_.strings.size()) return prog_.strings[idx];
+            if (v.raw >= 0 && idx - prog_.strings.size() < runtime_strings_.size())
+                return runtime_strings_[idx - prog_.strings.size()];
+            return "<строка?>";
+        }
         case Tag::Ref: {
             const uint32_t ref = v.as_ref();
             // Массив печатается поэлементно (вложенные ссылки — кратко), объект — именем класса.
@@ -238,7 +314,7 @@ void VM::invoke_virtual(uint32_t cls, uint16_t slot) {
         fail("INVOKE_VIRTUAL " + mname + ": ожидается аргументов (с this) — " + std::to_string(argc) + ", на стеке — " +
              std::to_string(available));
     const Value receiver = stack_[stack_.size() - argc];
-    if (receiver.is_null()) fail("INVOKE_VIRTUAL " + mname + ": вызов метода у null");
+    if (receiver.is_null()) raise(builtin::kNullPointer, "INVOKE_VIRTUAL " + mname + ": вызов метода у null");
     if (!receiver.is_ref() || !heap_.is_object(receiver.as_ref()) || heap_.kind(receiver.as_ref()) != ObjKind::Object)
         fail("INVOKE_VIRTUAL " + mname + ": получатель не объект (" + format_value(receiver) + ")");
     const uint32_t actual = heap_.aux(receiver.as_ref());
@@ -322,6 +398,7 @@ void VM::execute() {
         const uint8_t* a = fn.code.data() + fr.pc + 1;  // операнд
         fr.pc += static_cast<uint32_t>(instruction_size(*info));
 
+        try {
         switch (info->op) {
             // ------------------------------------------------ стек и константы
             case Op::NOP: break;
@@ -382,7 +459,7 @@ void VM::execute() {
             case Op::MOD: {
                 const char* name = info->op == Op::DIV ? "DIV" : "MOD";
                 int64_t b = pop_int(name), x = pop_int(name);
-                if (b == 0) fail(std::string(name) + ": деление на ноль");
+                if (b == 0) raise(builtin::kArithmetic, std::string(name) + ": деление на ноль");
                 int64_t r;
                 if (x == std::numeric_limits<int64_t>::min() && b == -1) r = info->op == Op::DIV ? x : 0;
                 else r = info->op == Op::DIV ? x / b : x % b;
@@ -460,7 +537,7 @@ void VM::execute() {
             // ------------------------------------------------ массивы
             case Op::NEW_ARRAY: {
                 int64_t n = pop_int("NEW_ARRAY");
-                if (n < 0) fail("NEW_ARRAY: отрицательный размер массива " + std::to_string(n));
+                if (n < 0) raise(builtin::kNegativeArraySize, "NEW_ARRAY: отрицательный размер массива " + std::to_string(n));
                 if (n > 0x7FFFFFFF) fail("NEW_ARRAY: слишком большой массив (" + std::to_string(n) + ")");
                 push(Value::ref(allocate(ObjKind::Array, static_cast<uint32_t>(n), static_cast<uint32_t>(n))));
                 break;
@@ -469,7 +546,7 @@ void VM::execute() {
                 int64_t i = pop_int("ARRAY_LOAD");
                 uint32_t arr = pop_ref("ARRAY_LOAD", ObjKind::Array);
                 if (i < 0 || i >= heap_.aux(arr))
-                    fail("ARRAY_LOAD: индекс " + std::to_string(i) + " вне границ массива длины " + std::to_string(heap_.aux(arr)));
+                    raise(builtin::kIndexOutOfBounds, "ARRAY_LOAD: индекс " + std::to_string(i) + " вне границ массива длины " + std::to_string(heap_.aux(arr)));
                 push(heap_.get(arr, static_cast<uint32_t>(i)));
                 break;
             }
@@ -478,7 +555,7 @@ void VM::execute() {
                 int64_t i = pop_int("ARRAY_STORE");
                 uint32_t arr = pop_ref("ARRAY_STORE", ObjKind::Array);
                 if (i < 0 || i >= heap_.aux(arr))
-                    fail("ARRAY_STORE: индекс " + std::to_string(i) + " вне границ массива длины " + std::to_string(heap_.aux(arr)));
+                    raise(builtin::kIndexOutOfBounds, "ARRAY_STORE: индекс " + std::to_string(i) + " вне границ массива длины " + std::to_string(heap_.aux(arr)));
                 heap_.set(arr, static_cast<uint32_t>(i), v);
                 break;
             }
@@ -494,14 +571,35 @@ void VM::execute() {
             case Op::READ_INT: {
                 out_.flush();
                 long long v = 0;
-                if (!(in_ >> v)) fail("READ_INT: не удалось прочитать целое число (конец ввода или неверный формат)");
+                if (!(in_ >> v)) {
+                    const bool eof = in_.eof();
+                    in_.clear();
+                    if (!eof) in_.ignore(1);  // пропустить неверный символ, чтобы можно было повторить чтение
+                    raise(builtin::kInput, eof ? "READ_INT: конец ввода" : "READ_INT: ожидалось целое число");
+                }
                 push(Value::integer(static_cast<int64_t>(v)));
+                break;
+            }
+
+            // ------------------------------------------------ исключения
+            case Op::THROW: {
+                Value v = pop();
+                if (v.is_null()) raise(builtin::kNullPointer, "THROW: попытка бросить null");
+                if (!v.is_ref() || !heap_.is_object(v.as_ref()) || heap_.kind(v.as_ref()) != ObjKind::Object)
+                    fail("THROW: бросать можно только объекты, получено " + std::string(tag_name(v.tag)) + " (" + format_value(v) + ")");
+                auto base = prog_.find_class(builtin::kException);
+                if (base && !prog_.is_subclass(heap_.aux(v.as_ref()), *base))
+                    fail("THROW: класс " + class_name_of(v.as_ref()) + " не является наследником Exception");
+                throw_value(v);
                 break;
             }
 
             // ------------------------------------------------ служебные
             case Op::GC: heap_.collect("инструкция GC"); break;
             case Op::HALT: halted_ = true; break;
+        }
+        } catch (const PendingThrow&) {
+            throw_value(pending_);
         }
     }
 }
