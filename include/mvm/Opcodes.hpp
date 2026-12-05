@@ -94,6 +94,7 @@ constexpr std::size_t operand_size(Operand k) {
     X(JMP_IF_FALSE, 0x41, Target)         \
     X(JMP_IF_TRUE,  0x42, Target)         \
     /* --- функции --- */                 \
+    X(CALL,         0x50, Func)           \
     X(RET,          0x51, None)           \
     /* --- ввод-вывод --- */              \
     X(PRINT,        0x80, None)           \

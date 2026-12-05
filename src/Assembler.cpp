@@ -546,6 +546,13 @@ private:
                 bytes::write_le<uint32_t>(code, 0);
                 break;
             }
+            case Operand::Func: {
+                uint32_t idx = 0;
+                if (auto it = func_index_.find(t.text); it != func_index_.end()) idx = it->second;
+                else error(line.number, mnem + ": неизвестная функция '" + t.text + "'");
+                bytes::write_le<uint32_t>(code, idx);
+                break;
+            }
             default:
                 error(line.number, mnem + ": операнд этого типа пока не поддерживается");
                 break;
