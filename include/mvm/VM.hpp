@@ -5,7 +5,8 @@
  * Виртуальная машина исполняет mvm::Program. Состояние ВМ:
  *  - стек операндов (общий для всех кадров, у кадра есть «дно» stack_base);
  *  - стек локальных переменных (у кадра есть locals_base);
- *  - стек вызовов (кадры mvm::VM::Frame);
+ *  - стек вызовов (кадры mvm::VM::Frame) — явный, рекурсия программы
+ *    не использует рекурсию C++ и ограничена только max_call_depth;
  *  - глобальные переменные.
  */
 #pragma once
@@ -26,6 +27,7 @@ namespace mvm {
 struct VmOptions {
     bool trace = false;                      ///< Печатать каждую инструкцию (--trace).
     std::size_t max_stack = 1u << 20;        ///< Предельный размер стека операндов (значений).
+    std::size_t max_call_depth = 10000;      ///< Предельная глубина стека вызовов (--max-depth).
 };
 
 /// Интерпретатор байткода.
@@ -60,7 +62,8 @@ private:
     };
 
     void execute();
-    void push_frame(uint32_t fn_index);
+    void push_frame(uint32_t fn_index, std::size_t stack_base);
+    void call_function(uint32_t fn_index);
     void do_return(Value result);
 
     // стек операндов
