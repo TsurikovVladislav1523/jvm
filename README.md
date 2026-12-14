@@ -33,12 +33,11 @@
 окна и исключения.
 
 Пример упрощённого правила «4.5 часа вождения / 45 минут перерыва» —
-`examples/16_driving_rules.asm`. Подробнее, в том числе что уже реализовано и
-что остаётся направлением развития, — в [docs/PRESENTATION.md](docs/PRESENTATION.md).
+`examples/16_driving_rules.asm`. Ограничения текущей версии и направления
+развития — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 * **Описание ISA, ассемблера и формата файла:** [docs/ISA.md](docs/ISA.md)
 * **Внутреннее устройство:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-* **Материалы для выступления и разбора:** [docs/PRESENTATION.md](docs/PRESENTATION.md)
 * **Документация по коду (Doxygen):** `doxygen Doxyfile` → `docs/html/index.html`
 
 ## Что реализовано
@@ -57,9 +56,7 @@
 | 15. Трассировка исполнения | 2 | ✅ | `15_trace`, `--trace` |
 | **Итого максимум** | **150** | | для оценки «5» нужно 100 |
 
-Набор пунктов — своя комбинация на основе ориентира 1 «Управление памятью»,
-её согласовывает PM. Подробное обоснование по каждому пункту — в
-[docs/PRESENTATION.md](docs/PRESENTATION.md).
+Набор пунктов — своя комбинация на основе ориентира 1 «Управление памятью».
 
 ## Сборка
 
@@ -184,7 +181,7 @@ include/mvm/   заголовки ядра (Doxygen-комментарии на 
 src/           реализация ядра и CLI (main.cpp)
 tests/         модульные тесты и прогон примеров
 examples/      программы-примеры с эталонным выводом
-docs/          ISA.md, ARCHITECTURE.md, PRESENTATION.md
+docs/          ISA.md, ARCHITECTURE.md
 Doxyfile       конфигурация Doxygen
 ```
 
