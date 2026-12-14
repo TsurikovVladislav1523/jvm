@@ -1,0 +1,7 @@
+[trace] main 0x0000  PUSH_INT 2
+[trace] main 0x000A  POP                                     | стек: [<массив[2]@0x0010>]
+[gc #1 mark-compact] инструкция GC: живых 0 (0 Б), освобождено 1 (56 Б)
+[trace]  half 0x000C  DIV                                    | стек: [6, 2]
+[trace] исключение ArithmeticException: DIV: деление на ноль
+[trace]   снят кадр inverse (обработчика нет)
+[trace]   обработчик найден: main 0x002B
